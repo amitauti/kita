@@ -10,7 +10,7 @@ kita serve                      # prints: kita join kita-join:...
 # MacBook (same install steps, then paste the line above)
 kita join kita-join:...         # add --install to keep it running; --hours 22:00-07:00 --tz Europe/London to limit when it accepts work
 ```
-Tailscale must be running on both machines first (`tailscale status`). Then read section 3 below for keeping the Mac awake overnight. Everything after this line is the **manual setup**, only needed if you want explicit control over config files or services.
+Run `kita doctor` on the server afterwards: it checks the connection, the machines and the files and says how to fix anything. To start at boot instead of in a terminal: `kita serve --install` (server, Linux; add `--memory-max 6G` to cap memory for the whole service) and `kita join ... --install` (Mac). First-run checklist: `docs/TOMORROW.md`. Tailscale must be running on both machines first (`tailscale status`). Then read section 3 below for keeping the Mac awake overnight. Everything after this line is the **manual setup**, only needed if you want explicit control over config files or services.
 
 ---
 

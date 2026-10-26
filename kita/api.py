@@ -147,6 +147,13 @@ def create_app(cfg: CoordinatorConfig, clock: Callable[[], float] = time.time) -
         svc.register_input(p.id, aid, name, sha, size)
         return ArtifactInfo(artifact_id=aid, name=name, sha256=sha, size=size)
 
+    @app.get("/v1/artifacts/by-sha/{sha}", response_model=ArtifactInfo)
+    def find_by_sha(sha: str, p: Principal = Depends(require("client"))):
+        r = svc.find_input_by_sha(p.id, sha.lower())
+        if not r:
+            raise KitaError(404, "not_found", "no such input")
+        return ArtifactInfo(artifact_id=r["id"], name=r["name"], sha256=r["sha256"], size=r["size"])
+
     @app.get("/v1/artifacts/{artifact_id}")
     def download(artifact_id: str, p: Principal = Depends(anyone)):
         row = svc.artifact_for_read(p, artifact_id)
@@ -164,7 +171,7 @@ def create_app(cfg: CoordinatorConfig, clock: Callable[[], float] = time.time) -
 
     @app.post("/v1/workers/claim", response_model=Assignment)
     def claim(req: ClaimRequest, p: Principal = Depends(worker_only)):
-        a = svc.claim(p.id, req.accepting, req.free_slots)
+        a = svc.claim(p.id, req.accepting, req.free_slots, req.away)
         if a is None:
             return Response(status_code=204)
         return a

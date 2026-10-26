@@ -117,3 +117,22 @@ def test_priority_aging_is_capped():
     assert effective_priority(0, T0, T0, CFG) == 0
     assert effective_priority(0, T0, T0 + 650, CFG) == 2
     assert effective_priority(0, T0, T0 + 10**7, CFG) == 5
+
+
+# ---- workers that are away on schedule, and "never run here" meaning never
+
+def test_local_waits_for_a_worker_that_is_away_on_schedule_then_falls_back():
+    away = worker("R", "remote", available=False); away.away = True
+    r = d(job(), L, [L, away])
+    assert r.action == "wait" and "return to its allowed hours" in r.reason
+    assert d(job(max_deferral_s=60), L, [L, away], now=T0 + 61).action == "assign"       # bounded: budget expiry falls back
+    assert d(job(objective="fastest"), L, [L, away]).action == "assign"                 # no estimate can include an absent worker
+    assert d(job(placement="local_only"), L, [L, away]).action == "assign"
+    gone = worker("R", "remote", available=False)                                        # offline or draining: not "coming back"
+    assert d(job(), L, [L, gone]).action == "assign"
+
+
+def test_no_local_fallback_never_runs_here_even_with_no_remote_at_all():
+    r = d(job(local_fallback=False), L, [L])
+    assert r.action == "wait" and "not allowed" in r.reason
+    assert d(job(local_fallback=False, placement="local_only"), L, [L]).action == "assign"   # an explicit local_only still wins

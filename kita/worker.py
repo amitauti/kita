@@ -85,11 +85,15 @@ class WorkerAgent:
 
     # ------------------------------------------------------------------ admission & scheduling
     def accepting(self) -> bool:
+        return self._accept_state()[0]
+
+    def _accept_state(self) -> tuple[bool, bool]:
+        """(accepting, away). Away = only because of the allowed-hours schedule, so the coordinator may wait for us."""
         if self._draining.is_set():
-            return False
+            return False, False
         if not in_window(self._now(), self.cfg.timezone, self.cfg.windows):
-            return False
-        return shutil.disk_usage(self.cfg.work_dir).free >= self.cfg.min_free_bytes
+            return False, True
+        return shutil.disk_usage(self.cfg.work_dir).free >= self.cfg.min_free_bytes, False
 
     def active(self) -> int:
         with self._lock:
@@ -98,7 +102,8 @@ class WorkerAgent:
     def poll_once(self) -> bool:
         """One claim round-trip. Returns True if a task was started."""
         free = max(0, self.cfg.slots - self.active())
-        r = self._post("/v1/workers/claim", {"accepting": self.accepting(), "free_slots": free})
+        accepting, away = self._accept_state()
+        r = self._post("/v1/workers/claim", {"accepting": accepting, "free_slots": free, "away": away})
         if r.status_code == 204:
             return False
         if r.status_code == 409:                 # coordinator forgot us (fresh database): register again

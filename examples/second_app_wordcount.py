@@ -1,29 +1,25 @@
-"""A second, unrelated application: counts words in text files via Kita.
+"""A second, unrelated application: counts words in text files via Kita, using the one-call SDK path.
 
 It uses exactly the same submission, artifact, status and result interface as the video example.
-Usage:  KITA_URL=... KITA_TOKEN=... python examples/second_app_wordcount.py a.txt b.txt
+Usage (on the server, or anywhere with ~/.kita/client.json):  python examples/second_app_wordcount.py a.txt b.txt
 """
 import json
-import os
 import sys
 import tempfile
 from pathlib import Path
 
-from kita.client import KitaClient
+from kita import easy
+from kita.client import KitaClient, KitaJobFailed
 
-c = KitaClient(os.environ["KITA_URL"], os.environ["KITA_TOKEN"])
-jobs = []
+d = easy.client_defaults()
+if not d:
+    sys.exit("No Kita coordinator is known on this machine. On the server run `kita serve`; elsewhere copy ~/.kita/client.json from the server.")
+kita = KitaClient(d["url"], d["token"])
 for path in sys.argv[1:]:
-    art = c.upload(path)["artifact_id"]
-    # idempotency key = file content hash: re-running the script never duplicates work
-    jobs.append((path, c.submit("text.wordcount", inputs={"text": art}, params={"top": 5}, outputs=["result.json"],
-                                idempotency_key=f"wc-{art}")))
-for path, j in jobs:
-    done = c.wait(j["id"], timeout=600)
-    if done["state"] != "succeeded":
-        print(f"{path}: {done['state']} {done.get('error')}")
-        continue
-    with tempfile.TemporaryDirectory() as d:
-        out = c.fetch_outputs(done, d)["result.json"]
-        r = json.loads(Path(out).read_text())
-    print(f"{path}: {r['words']} words, {r['unique']} unique, top={r['top']}  (ran on {done['attempts'][-1]['worker_id']})")
+    try:
+        with tempfile.TemporaryDirectory() as out:
+            r = kita.run("text.wordcount", files={"text": path}, params={"top": 5}, outputs=["result.json"], out_dir=out)
+            res = json.loads(Path(r.files["result.json"]).read_text())
+        print(f"{path}: {res['words']} words, {res['unique']} unique, top={res['top']}" + ("  (reused earlier result)" if r.reused else ""))
+    except KitaJobFailed as e:
+        print(f"{path}: {e}")

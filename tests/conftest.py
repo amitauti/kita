@@ -70,8 +70,8 @@ class Env:
         r = self.http.post("/v1/workers/register", json=reg(**kw), headers=self.h(who))
         assert r.status_code == 200, r.text
 
-    def claim(self, who: str, accepting: bool = True, free_slots: int | None = None):
-        body = {"accepting": accepting}
+    def claim(self, who: str, accepting: bool = True, free_slots: int | None = None, away: bool = False):
+        body = {"accepting": accepting, "away": away}
         if free_slots is not None:
             body["free_slots"] = free_slots
         r = self.http.post("/v1/workers/claim", json=body, headers=self.h(who))

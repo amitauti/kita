@@ -120,28 +120,29 @@ def write_worker_config(d: dict, hours: str | None = None, tz: str | None = None
     return path
 
 
-def install_service(config_path: Path) -> tuple[Path, str]:
-    """Write a launchd agent (macOS) or systemd user unit (Linux) that runs this worker. Returns (file, activation command)."""
-    cmd = [sys.executable, "-m", "kita", "worker", "--config", str(config_path)]
+def install_service(kita_args: list[str], name: str = "worker", memory_max: str | None = None) -> tuple[Path, str]:
+    """Write a launchd agent (macOS) or systemd user unit (Linux) that runs `kita <kita_args>`.
+    Returns (file, the one command that activates it). memory_max (Linux only) caps the whole service, local jobs included."""
+    cmd = [sys.executable, "-m", "kita", *kita_args]
     env_path = os.environ.get("PATH", "/usr/bin:/bin")
     if sys.platform == "darwin":
-        out = Path.home() / "Library/LaunchAgents/com.kita.worker.plist"
+        out = Path.home() / f"Library/LaunchAgents/com.kita.{name}.plist"
         out.parent.mkdir(parents=True, exist_ok=True)
-        log = str(kita_home() / "worker.log")
+        log = str(kita_home() / f"{name}.log")
         args = (["/usr/bin/caffeinate", "-i", "-s"] if Path("/usr/bin/caffeinate").exists() else []) + cmd
         out.write_bytes(plistlib.dumps({
-            "Label": "com.kita.worker", "ProgramArguments": args, "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 10,
+            "Label": f"com.kita.{name}", "ProgramArguments": args, "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 10,
             "EnvironmentVariables": {"PATH": f"/opt/homebrew/bin:/usr/local/bin:{env_path}"},
             "StandardOutPath": log, "StandardErrorPath": log,
         }))
         return out, f"launchctl load -w {out}"
-    out = Path.home() / ".config/systemd/user/kita-worker.service"
+    out = Path.home() / f".config/systemd/user/kita-{name}.service"
     out.parent.mkdir(parents=True, exist_ok=True)
     quoted = " ".join(f'"{c}"' if " " in c else c for c in cmd)
-    out.write_text("[Unit]\nDescription=Kita worker\nAfter=network-online.target\n\n[Service]\n"
-                   f"Environment=PATH={env_path}\nExecStart={quoted}\nRestart=on-failure\nRestartSec=5\nKillMode=mixed\n"
-                   "TimeoutStopSec=700\n\n[Install]\nWantedBy=default.target\n")
-    return out, "systemctl --user daemon-reload && systemctl --user enable --now kita-worker   # and: loginctl enable-linger $USER"
+    limits = "CPUWeight=20\nIOWeight=20\nNice=10\n" + (f"MemoryHigh={memory_max}\nMemoryMax={memory_max}\n" if memory_max else "")
+    out.write_text(f"[Unit]\nDescription=Kita {name}\nAfter=network-online.target\n\n[Service]\nEnvironment=PATH={env_path}\n"
+                   f"ExecStart={quoted}\nRestart=on-failure\nRestartSec=5\nKillMode=mixed\nTimeoutStopSec=700\n{limits}\n[Install]\nWantedBy=default.target\n")
+    return out, f"systemctl --user daemon-reload && systemctl --user enable --now kita-{name}   # and once: loginctl enable-linger $USER"
 
 
 # ---------------------------------------------------------------- clients

@@ -213,7 +213,7 @@ def test_allowed_hours_are_enforced_for_claims(live, agents, tmp_path):
     j = c.submit("test.echo", outputs=["result.json"], requirements={"placement": "remote_only"})
     time.sleep(1.5)
     assert c.job(j["id"])["state"] == "queued"                                      # noon: outside the overnight window
-    assert {w["id"]: w["state"] for w in c.workers()}["remote1"] == "draining"      # and the coordinator knows it is unavailable
+    assert {w["id"]: w["state"] for w in c.workers()}["remote1"] == "away"          # the coordinator knows it is away on schedule, not gone
     clock["now"] = datetime(2030, 1, 1, 23, 30, tzinfo=timezone.utc)
     assert c.wait(j["id"], timeout=20, poll_s=0.2)["state"] == "succeeded"
 

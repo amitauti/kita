@@ -4,15 +4,31 @@ from __future__ import annotations
 import os
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
 import httpx
 
 from .artifacts import sha256_file
-from .protocol import TaskSpec
+from .plain import describe_job, policy_from_intent
+from .protocol import TaskSpec, spec_fingerprint
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
+
+
+class KitaJobFailed(Exception):
+    """A job ended without succeeding. `str(e)` is a plain-English explanation; `e.job` has the details."""
+    def __init__(self, job: dict):
+        super().__init__(describe_job(job))
+        self.job = job
+
+
+@dataclass
+class RunResult:
+    job: dict
+    files: dict[str, Path]
+    reused: bool            # True when an identical earlier job was found instead of running anything new
 
 
 class KitaAPIError(Exception):
@@ -96,8 +112,13 @@ class KitaClient:
         return raise_for(retry_transport(lambda: self.http.request(method, self._u(path), **kw)))
 
     # ------------------------------------------------------------ artifacts
-    def upload(self, path: str | Path, name: str | None = None) -> dict:
+    def upload(self, path: str | Path, name: str | None = None, reuse: bool = True) -> dict:
+        """Upload a file. If this exact content is already stored for this client, nothing is sent again."""
         p = Path(path)
+        if reuse:
+            r = retry_transport(lambda: self.http.get(self._u(f"/v1/artifacts/by-sha/{sha256_file(p)}"), headers=self.headers))
+            if r.status_code == 200:
+                return r.json()
         return retry_transport(lambda: upload_file(self.http, self._u(f"/v1/artifacts?name={name or p.name}"), p, self.headers))
 
     def download(self, artifact_id: str, dest: str | Path, expected_sha: str | None = None) -> Path:
@@ -109,15 +130,42 @@ class KitaClient:
         return _AuthedClient(self.http, self.headers)
 
     # ------------------------------------------------------------ jobs
-    def submit(self, task_type: str, *, outputs: list[str], inputs: dict[str, str] | None = None,
-               params: dict | None = None, idempotency_key: str | None = None, task_schema: int = 1, **spec: Any) -> dict:
-        """spec may include: priority, timeout_s, max_attempts, requirements={...}, scheduling={...}."""
+    def submit_ex(self, task_type: str, *, outputs: list[str], inputs: dict[str, str] | None = None,
+                  params: dict | None = None, idempotency_key: str | None = None, task_schema: int = 1,
+                  again: bool = False, **spec: Any) -> tuple[dict, bool]:
+        """Returns (job, created). idempotency_key: None = random, "auto" = derived from the task's content, so
+        submitting the identical task twice returns the same job (created=False); again=True forces a new one.
+        spec may include: priority, timeout_s, max_attempts, requirements={...}, scheduling={...}."""
         body = TaskSpec(
             task_type=task_type, task_schema=task_schema, idempotency_key=idempotency_key or uuid.uuid4().hex,
             inputs=[{"name": k, "artifact_id": v} for k, v in (inputs or {}).items()],
             params=params or {}, outputs=outputs, **spec,
         )
-        return self._call("POST", "/v1/jobs", json=body.model_dump(mode="json")).json()
+        if idempotency_key == "auto":
+            body.idempotency_key = "auto-" + spec_fingerprint(body)[:32] + (f"-again-{uuid.uuid4().hex[:8]}" if again else "")
+        r = self._call("POST", "/v1/jobs", json=body.model_dump(mode="json"))
+        return r.json(), r.status_code == 201
+
+    def submit(self, task_type: str, **kw: Any) -> dict:
+        return self.submit_ex(task_type, **kw)[0]
+
+    def run(self, task_type: str, *, outputs: list[str], files: dict[str, str | Path] | None = None, params: dict | None = None,
+            out_dir: str | Path = ".", patience: str | int | None = None, only: str | None = None, overnight: bool = False,
+            again: bool = False, timeout: float | None = None, task_schema: int = 1, **spec: Any) -> RunResult:
+        """The simple way: upload files, submit, wait, download. Raises KitaJobFailed with a plain explanation.
+
+        patience   how long to wait for a helper machine ("2h"); only="here"|"elsewhere"; overnight=True means 12 h.
+        Running the identical call again returns the earlier result (RunResult.reused) unless again=True."""
+        req, sched = policy_from_intent(patience, only, overnight)
+        spec["requirements"] = {**spec.get("requirements", {}), **req}
+        spec["scheduling"] = {**spec.get("scheduling", {}), **sched}
+        inputs = {name: self.upload(path)["artifact_id"] for name, path in (files or {}).items()}
+        job, created = self.submit_ex(task_type, outputs=outputs, inputs=inputs, params=params, idempotency_key="auto",
+                                      task_schema=task_schema, again=again, **spec)
+        done = self.wait(job["id"], timeout=timeout or 7 * 86400)
+        if done["state"] != "succeeded":
+            raise KitaJobFailed(done)
+        return RunResult(done, self.fetch_outputs(done, out_dir), reused=not created)
 
     def job(self, job_id: str) -> dict:
         return self._call("GET", f"/v1/jobs/{job_id}").json()

@@ -98,6 +98,13 @@ class TaskSpec(_Model):
         return self
 
 
+def spec_fingerprint(spec: "TaskSpec") -> str:
+    """Canonical hash of everything about a task except its idempotency key."""
+    import hashlib
+    body = spec.model_dump(mode="json", exclude={"idempotency_key"})
+    return hashlib.sha256(json.dumps(body, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
+
+
 # ---------------------------------------------------------------- worker
 
 class HandlerSupport(_Model):
@@ -117,6 +124,7 @@ class WorkerRegistration(_Model):
 class ClaimRequest(_Model):
     accepting: bool = True             # False = draining / outside allowed hours: heartbeat only
     free_slots: int | None = None      # the worker's own count; the coordinator never assigns beyond it
+    away: bool = False                 # not accepting because of its schedule: expected back, unlike a drain or a disk problem
 
 
 class AssignedInput(_Model):

@@ -17,7 +17,9 @@ kita join kita-join:...          # on the Mac: paste the line printed above
 kita submit text.wordcount --input text=notes.txt --output result.json --wait --out results   # on the server: no setup needed
 ```
 
-**New here? Read [docs/USER-GUIDE.md](docs/USER-GUIDE.md)** (plain language). Step-by-step setup including Tailscale and keeping the Mac awake: [docs/setup.md](docs/setup.md). Operating it: [docs/runbook.md](docs/runbook.md). The explicit commands (`init`, `coordinator`, `worker`) still exist for advanced setups.
+Then `kita status` (what is going on), `kita doctor` (is anything wrong, and the fix), and `--patience 2h` / `--overnight` / `--only-here` / `--only-elsewhere` on `kita submit`.
+
+**New here? Read [docs/USER-GUIDE.md](docs/USER-GUIDE.md)** (plain language). First run on real machines: [docs/TOMORROW.md](docs/TOMORROW.md). Step-by-step setup including Tailscale and keeping the Mac awake: [docs/setup.md](docs/setup.md). Operating it: [docs/runbook.md](docs/runbook.md). The explicit commands (`init`, `coordinator`, `worker`) still exist for advanced setups.
 
 ## What it does
 

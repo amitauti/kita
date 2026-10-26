@@ -381,3 +381,35 @@ def test_history_drives_estimates_only_with_enough_samples(env):
     with env.svc.db.read() as c:
         st = env.svc._stats(c, {"text.wordcount"}, env.svc._fleet(c, env.clock()))
     assert st.exec_s[("text.wordcount", "remote")] == 11.0 and st.bandwidth_bps["remote1"] == pytest.approx(1e7)
+
+
+def test_job_waits_for_a_worker_that_is_away_then_goes_to_it_when_it_returns(env):
+    env.register("local1"); env.register("remote1")
+    env.http.post("/v1/workers/claim", json={"accepting": False, "away": True}, headers=env.h("remote1"))   # outside its hours
+    assert {w["id"]: w["state"] for w in env.client().workers()}["remote1"] == "away"
+    j = env.submit(scheduling={"max_deferral_s": 3600})
+    assert env.claim("local1") is None
+    assert "allowed hours" in env.client().job(j["id"])["decision"]["reason"]
+    env.clock.advance(1800)
+    env.claim("remote1", accepting=False, away=True)
+    assert env.claim("local1") is None                                                    # still within the patience
+    a = env.claim("remote1")                                                              # the window opened
+    assert a and a["job_id"] == j["id"]
+
+
+def test_away_worker_does_not_hold_a_job_beyond_the_patience(env):
+    env.register("local1"); env.register("remote1")
+    env.http.post("/v1/workers/claim", json={"accepting": False, "away": True}, headers=env.h("remote1"))
+    j = env.submit(scheduling={"max_deferral_s": 600})
+    env.clock.advance(601)
+    env.http.post("/v1/workers/claim", json={"accepting": False, "away": True}, headers=env.h("remote1"))
+    assert env.claim("local1")["job_id"] == j["id"]
+
+
+def test_no_local_fallback_with_no_remote_fails_visibly_instead_of_running_here(env):
+    env.register("local1")
+    j = env.submit(scheduling={"max_deferral_s": 60, "local_fallback": False})
+    assert env.claim("local1") is None
+    env.clock.advance(61)
+    assert env.claim("local1") is None
+    assert env.client().job(j["id"])["error"]["code"] == "placement_expired"

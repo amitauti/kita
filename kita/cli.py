@@ -123,6 +123,11 @@ def cmd_serve(a: argparse.Namespace) -> int:
     from .worker import WorkerAgent
 
     path, created = easy.ensure_server_config(a.host, a.port, a.worker)
+    if a.install:
+        out, how = easy.install_service(["serve"] + (["--no-local-worker"] if a.no_local_worker else []), "server", a.memory_max)
+        print(f"{'Created' if created else 'Using'} {path}\nwrote {out}\nactivate it with:\n  {how}\n"
+              "then run `kita invite` to print the command for the helper machine.")
+        return 0
     for n in a.worker or []:
         if easy.add_remote_worker(n):
             print(f"added worker '{n}' to {path}")
@@ -195,7 +200,7 @@ def cmd_join(a: argparse.Namespace) -> int:
         print(f"warning: cannot reach the coordinator yet ({type(e).__name__}). Is Tailscale up on both machines and `kita serve` running? "
               "The worker will keep retrying.")
     if a.install:
-        out, how = easy.install_service(path)
+        out, how = easy.install_service(["worker", "--config", str(path)], "worker")
         print(f"wrote {out}\nactivate it with:\n  {how}")
         return 0
     return cmd_worker(argparse.Namespace(config=str(path)))
@@ -251,26 +256,18 @@ def _kv(items: list[str]) -> dict:
     return out
 
 
-def _fmt_job(j: dict) -> str:
-    d = j.get("decision") or {}
-    last = j["attempts"][-1] if j.get("attempts") else None
-    where = f" on {last['worker_id']}" if last else ""
-    why = f"  [{d.get('action')}: {d.get('reason')}]" if d and j["state"] in ("queued", "running") else ""
-    err = f"  error={j['error']['code']}" if j.get("error") else ""
-    return f"{j['id']}  {j['state']:<9} {j['task_type']}  attempts {j['attempt_count']}/{j['max_attempts']}{where}{err}{why}"
-
-
 def _print(a, obj) -> None:
+    from .plain import describe_job
     if getattr(a, "json", False):
         print(json.dumps(obj, indent=2))
-    elif isinstance(obj, list):
-        for j in obj:
-            print(_fmt_job(j))
-    else:
-        print(_fmt_job(obj))
+        return
+    now = time.time()
+    for j in (obj if isinstance(obj, list) else [obj]):
+        print(describe_job(j, now))
 
 
 def cmd_submit(a: argparse.Namespace) -> int:
+    from .plain import policy_from_intent
     c = _client(a)
     inputs = {}
     for it in a.input:
@@ -278,12 +275,24 @@ def cmd_submit(a: argparse.Namespace) -> int:
         inputs[name] = v if v.startswith("art_") else c.upload(v, Path(v).name)["artifact_id"]
     params = json.loads(a.params_json) if a.params_json else {}
     params.update(_kv(a.param))
-    req = {"tags": a.tag, "platforms": a.platform, "placement": a.placement}
-    sched = {"objective": a.objective, "max_deferral_s": a.max_deferral, "local_fallback": not a.no_local_fallback}
+    if a.only_here and a.only_elsewhere:
+        print("error: choose either --only-here or --only-elsewhere", file=sys.stderr)
+        return 2
+    try:
+        intent_req, intent_sched = policy_from_intent(a.patience, "here" if a.only_here else "elsewhere" if a.only_elsewhere else None, a.overnight)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    req = {"tags": a.tag, "platforms": a.platform, "placement": a.placement or "any", **intent_req}
+    sched = {"objective": a.objective or "protect_local", "max_deferral_s": a.max_deferral if a.max_deferral is not None else 900,
+             "local_fallback": not a.no_local_fallback, **intent_sched}
     if a.est_exec:
         sched["est_exec_s"] = a.est_exec
-    j = c.submit(a.task_type, outputs=a.output, inputs=inputs, params=params, idempotency_key=a.key, priority=a.priority,
-                 timeout_s=a.timeout, max_attempts=a.max_attempts, requirements=req, scheduling=sched)
+    key = a.key or "auto"                         # identical task submitted twice = the same job, unless --again
+    j, created = c.submit_ex(a.task_type, outputs=a.output, inputs=inputs, params=params, idempotency_key=key, again=a.again,
+                             priority=a.priority, timeout_s=a.timeout, max_attempts=a.max_attempts, requirements=req, scheduling=sched)
+    if not created and not a.json:
+        print(f"This is the same job you submitted before (nothing new was started). Use --again to run it again.")
     _print(a, j)
     if a.wait:
         j = c.wait(j["id"], timeout=a.wait_timeout)
@@ -296,8 +305,25 @@ def cmd_submit(a: argparse.Namespace) -> int:
 
 
 def cmd_status(a):
-    _print(a, _client(a).job(a.job))
+    from .plain import overview
+    c = _client(a)
+    if a.job:
+        _print(a, c.job(a.job))
+        return 0
+    ws, js = c.workers(), c.jobs(limit=200)
+    if a.json:
+        print(json.dumps({"workers": ws, "jobs": js}, indent=2))
+    else:
+        print(overview(ws, js, time.time()))
     return 0
+
+
+def cmd_doctor(a):
+    from . import easy
+    from .doctor import exit_code, format_checks, run_checks
+    checks = run_checks(_client(a), easy.kita_home())
+    print(format_checks(checks))
+    return exit_code(checks)
 
 
 def cmd_jobs(a):
@@ -322,14 +348,18 @@ def cmd_result(a):
 
 
 def cmd_workers(a):
+    from .plain import describe_worker
     ws = _client(a).workers()
     if a.json:
         print(json.dumps(ws, indent=2))
         return 0
     for w in ws:
-        hs = ",".join(h["task_type"] for h in w["handlers"])
-        print(f"{w['id']:<16} {w['location']:<6} {w['platform']}/{w['arch']:<7} {w['state']:<9} "
-              f"{'online ' if w['online'] else 'OFFLINE'} {w['running']}/{w['slots']} busy  seen {w['last_seen_s_ago']}s ago  handlers={hs}  tags={','.join(w['tags'])}")
+        print(describe_worker(w))
+        if a.details:
+            print(f"    {w['platform']}/{w['arch']}  can do: {', '.join(h['task_type'] for h in w['handlers']) or 'nothing'}"
+                  f"  capabilities: {', '.join(w['tags']) or 'none'}")
+    if not ws:
+        print("no machines have connected yet")
     return 0
 
 
@@ -361,7 +391,10 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("serve", help="EASY: first run creates ~/.kita, then runs the coordinator and a local worker")
     s.add_argument("--host", help="first run only; default: this machine's Tailscale IP, else 127.0.0.1")
     s.add_argument("--port", type=int); s.add_argument("--worker", action="append", help="name of a remote worker to create (default: mac)")
-    s.add_argument("--no-local-worker", action="store_true"); s.set_defaults(fn=cmd_serve)
+    s.add_argument("--no-local-worker", action="store_true")
+    s.add_argument("--install", action="store_true", help="write a service file (starts at boot) instead of running in the foreground")
+    s.add_argument("--memory-max", metavar="SIZE", help="with --install on Linux: cap memory for the whole service, e.g. 6G (protects other services)")
+    s.set_defaults(fn=cmd_serve)
     s = sub.add_parser("join", help="EASY: join a coordinator with the string printed by `kita serve`")
     s.add_argument("join_string"); s.add_argument("--name"); s.add_argument("--install", action="store_true",
                    help="write a launchd/systemd service file instead of running in the foreground")
@@ -380,11 +413,18 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--output", action="append", required=True, metavar="NAME")
     s.add_argument("--param", action="append", default=[], metavar="K=V")
     s.add_argument("--params-json")
-    s.add_argument("--key", help="idempotency key (default: random)")
-    s.add_argument("--placement", choices=["any", "local_only", "remote_only"], default="any")
-    s.add_argument("--objective", choices=["protect_local", "fastest"], default="protect_local")
-    s.add_argument("--max-deferral", type=int, default=900)
-    s.add_argument("--no-local-fallback", action="store_true")
+    g = s.add_argument_group("how patient to be (plain options)")
+    g.add_argument("--patience", metavar="TIME", help="how long to wait for a helper machine before running here, e.g. 30m, 12h (default 15m)")
+    g.add_argument("--overnight", action="store_true", help="same as --patience 12h: prefer the helper tonight")
+    g.add_argument("--only-here", action="store_true", help="never leave this server")
+    g.add_argument("--only-elsewhere", action="store_true", help="never run on this server (waits up to 12h for a helper unless --patience is given)")
+    g.add_argument("--again", action="store_true", help="run it again even though the identical job was submitted before")
+    g = s.add_argument_group("advanced")
+    g.add_argument("--key", help="idempotency key (default: derived from the job's content)")
+    g.add_argument("--placement", choices=["any", "local_only", "remote_only"])
+    g.add_argument("--objective", choices=["protect_local", "fastest"])
+    g.add_argument("--max-deferral", type=int, help="seconds; same as --patience")
+    g.add_argument("--no-local-fallback", action="store_true")
     s.add_argument("--priority", type=int, default=0)
     s.add_argument("--timeout", type=int, default=3600)
     s.add_argument("--max-attempts", type=int, default=3)
@@ -394,14 +434,17 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--out", help="with --wait: download outputs here"); s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_submit)
 
-    for name, fn, helptext in [("status", cmd_status, "show one job"), ("cancel", cmd_cancel, "cancel a job")]:
-        s = sub.add_parser(name, help=helptext); s.add_argument("job"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=fn)
+    s = sub.add_parser("status", help="overview of machines and jobs; or one job if you give its id")
+    s.add_argument("job", nargs="?"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_status)
+    s = sub.add_parser("cancel", help="cancel a job"); s.add_argument("job"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_cancel)
+    s = sub.add_parser("doctor", help="check that everything is set up and healthy, and say how to fix what is not"); s.set_defaults(fn=cmd_doctor)
     s = sub.add_parser("jobs", help="list jobs"); s.add_argument("--state"); s.add_argument("--limit", type=int, default=20)
     s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_jobs)
     s = sub.add_parser("result", help="download a finished job's outputs"); s.add_argument("job"); s.add_argument("--out", default=".")
     s.add_argument("--wait", action="store_true"); s.add_argument("--wait-timeout", type=float, default=3600)
     s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_result)
-    s = sub.add_parser("workers", help="list workers"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_workers)
+    s = sub.add_parser("workers", help="list the machines and what they are doing"); s.add_argument("--json", action="store_true")
+    s.add_argument("--details", action="store_true", help="also show platform, job types and capabilities"); s.set_defaults(fn=cmd_workers)
     for action in ("disable", "enable"):
         s = sub.add_parser(f"worker-{action}", help=f"{action} a worker (admin token)"); s.add_argument("worker")
         s.set_defaults(fn=cmd_worker_state, action=action)
@@ -413,7 +456,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return a.fn(a)
     except KitaAPIError as e:
-        print(f"error: {e}", file=sys.stderr)
+        from .plain import explain_api_error
+        print(f"error: {explain_api_error(e.code, e.message)}", file=sys.stderr)
         return 1
 
 

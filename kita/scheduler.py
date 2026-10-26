@@ -29,6 +29,7 @@ class WorkerState:
     slots: int
     running: int
     available: bool                  # online AND accepting (not draining, not admin-disabled)
+    away: bool = False               # online but outside its allowed hours: expected to come back
 
     @property
     def free_slots(self) -> int:
@@ -149,6 +150,7 @@ def decide(job: JobState, worker: WorkerState, fleet: list[WorkerState], stats: 
     est = _estimate(job, locals_, remotes, stats, cfg)
     detail = {
         "objective": job.objective,
+        "local_fallback": job.local_fallback,
         "wait_budget_left_s": round(left, 1),
         "est_local_s": None if est.local_s is None else round(est.local_s, 1),
         "est_remote_s": None if est.remote_s is None else round(est.remote_s, 1),
@@ -162,7 +164,12 @@ def decide(job: JobState, worker: WorkerState, fleet: list[WorkerState], stats: 
     if worker.location == "local":
         if job.placement == "local_only":
             return out("assign", "placement is local_only")
+        if not job.local_fallback:      # "never run here" means never, even when no remote exists (the job fails when its budget ends)
+            return out("wait", "local execution is not allowed for this job; waiting for a remote worker")
         if not remotes:
+            away = [w.id for w in fleet if w.away and w.location == "remote" and incompatibility(job, w) is None]
+            if away and job.objective == "protect_local" and left > 0:
+                return out("wait", f"waiting for {', '.join(sorted(away))} to return to its allowed hours; {left:.0f}s of wait budget left")
             return out("assign", "no compatible remote worker is available")
         if left <= 0:
             if job.local_fallback:

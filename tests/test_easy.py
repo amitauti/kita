@@ -59,8 +59,11 @@ def test_tailscale_detection_uses_the_cli_and_falls_back(tmp_path, monkeypatch):
 
 def test_service_file_is_generated_for_this_platform(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path)); monkeypatch.setenv("KITA_HOME", str(tmp_path / ".kita"))
-    out, how = easy.install_service(tmp_path / "worker.toml")
+    out, how = easy.install_service(["worker", "--config", str(tmp_path / "worker.toml")], "worker")
     assert out.exists() and "kita" in out.read_text() and ("launchctl" in how or "systemctl" in how)
+    srv, how2 = easy.install_service(["serve"], "server", "6G")
+    text = srv.read_text()
+    assert "serve" in text and ("MemoryMax=6G" in text or sys.platform == "darwin") and srv != out
 
 
 def free_port():
@@ -109,9 +112,21 @@ def test_three_command_flow_end_to_end(tmp_path):
         assert "local" in listing and "mac" in listing and "OFFLINE" not in listing, listing
         f = tmp_path / "t.txt"; f.write_text("to be or not to be")
         r = run(["submit", "text.wordcount", "--input", f"text={f}", "--output", "result.json", "--wait", "--out", str(tmp_path / "o")], server_home)
-        assert r.returncode == 0 and "succeeded" in r.stdout, r.stdout + r.stderr
+        assert r.returncode == 0 and "done in" in r.stdout, r.stdout + r.stderr
         assert '"be", 2' in (tmp_path / "o" / "result.json").read_text() or '["be", 2]' in (tmp_path / "o" / "result.json").read_text()
-        assert "on mac" in r.stdout                                      # protect_local: the joined machine took it
+        assert "ran on mac" in r.stdout
+        same = run(["submit", "text.wordcount", "--input", f"text={f}", "--output", "result.json"], server_home)
+        assert "same job you submitted before" in same.stdout and "done in" in same.stdout       # no key needed; nothing ran twice
+        again = run(["submit", "text.wordcount", "--input", f"text={f}", "--output", "result.json", "--again"], server_home)
+        assert "same job" not in again.stdout
+        overview = run(["status"], server_home).stdout
+        assert "Machines" in overview and "idle and ready" in overview and "done" in overview and "here" in overview, overview
+        doc = run(["doctor"], server_home)
+        assert doc.returncode == 0 and "Coordinator reachable" in doc.stdout and "mac" in doc.stdout, doc.stdout
+        bad = run(["submit", "text.wordcount", "--output", "r", "--patience", "soon"], server_home)
+        assert bad.returncode == 2 and "cannot read" in bad.stderr
+        nope = run(["submit", "text.wordcount", "--output", "r", "--only-here", "--only-elsewhere"], server_home)
+        assert nope.returncode == 2                                     # protect_local: the joined machine took it
     finally:
         for p in (worker, server):
             if p and p.poll() is None:

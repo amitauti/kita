@@ -20,7 +20,7 @@ from .config import CoordinatorConfig
 from .db import Database
 from .protocol import (
     Assignment, AssignedInput, AttemptView, CompleteRequest, ErrorInfo, HandlerSupport, JobView,
-    OutputRef, TaskSpec, WorkerRegistration, WorkerView,
+    OutputRef, TaskSpec, WorkerRegistration, WorkerView, spec_fingerprint,
 )
 from .scheduler import (
     JobState, SchedulerConfig, Stats, WorkerState, decide, effective_priority, incompatibility,
@@ -48,8 +48,7 @@ def _err(s: str | None) -> ErrorInfo | None:
 
 
 def spec_hash(spec: TaskSpec) -> str:
-    body = spec.model_dump(mode="json", exclude={"idempotency_key"})
-    return hashlib.sha256(_j(body).encode()).hexdigest()
+    return spec_fingerprint(spec)
 
 
 class Service:
@@ -77,6 +76,7 @@ class Service:
                 handlers={h.task_type: set(h.schemas) for h in reg.handlers}, tags=set(reg.tags),
                 slots=reg.slots, running=running.get(r["id"], 0),
                 available=online and r["state"] == "enabled" and not r["admin_disabled"],
+                away=online and r["state"] == "away" and not r["admin_disabled"],
             ))
         return out
 
@@ -314,14 +314,14 @@ class Service:
                 ))
             return out
 
-    def claim(self, worker_id: str, accepting: bool, free_slots: int | None = None) -> Assignment | None:
+    def claim(self, worker_id: str, accepting: bool, free_slots: int | None = None, away: bool = False) -> Assignment | None:
         now = self.clock()
         with self.db.tx() as c:
             w = c.execute("SELECT * FROM workers WHERE id=?", (worker_id,)).fetchone()
             if not w:
                 raise KitaError(409, "not_registered", "register the worker first")
             c.execute("UPDATE workers SET last_seen=?, state=? WHERE id=?",
-                      (now, "enabled" if accepting else "draining", worker_id))
+                      (now, "enabled" if accepting else ("away" if away else "draining"), worker_id))
             self._maintain(c, now)
             if not accepting or w["admin_disabled"]:
                 return None
@@ -488,6 +488,13 @@ class Service:
         with self.db.tx() as c:
             c.execute("INSERT INTO artifacts(id, owner, name, sha256, size, created_at, role) VALUES(?,?,?,?,?,?, 'input')",
                       (artifact_id, client_id, name, sha, size, self.clock()))
+
+    def find_input_by_sha(self, client_id: str, sha: str):
+        with self.db.read() as c:
+            for r in c.execute("SELECT * FROM artifacts WHERE owner=? AND role='input' AND sha256=? ORDER BY created_at DESC", (client_id, sha)):
+                if self.store.path(r["id"]).exists():
+                    return r
+        return None
 
     def artifact_for_read(self, p: Principal, artifact_id: str):
         with self.db.read() as c:
