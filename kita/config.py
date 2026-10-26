@@ -29,6 +29,7 @@ class CoordinatorConfig:
     clients: dict[str, str] = field(default_factory=dict)      # client_id -> token
     workers: dict[str, WorkerEntry] = field(default_factory=dict)
     admin_token: str | None = None
+    public_url: str | None = None    # how other machines reach this coordinator (used in join strings)
     # scheduler
     min_benefit_s: float = 30.0
     aging_interval_s: float = 300.0
@@ -81,6 +82,7 @@ class CoordinatorConfig:
             cfg.data_dir = Path(server["data_dir"]).expanduser()
         cfg.host = server.get("host", cfg.host)
         cfg.port = int(server.get("port", cfg.port))
+        cfg.public_url = server.get("public_url")
         cfg.clients = dict(raw.get("clients", {}))
         for wid, w in raw.get("workers", {}).items():
             cfg.workers[wid] = WorkerEntry(wid, w["token"], w.get("location", "remote"))

@@ -99,13 +99,143 @@ def cmd_worker(a: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- the easy path: serve / join / invite
+
+def _banner_joins(cfg, easy) -> None:
+    joins = easy.join_strings(cfg)
+    if joins:
+        print("\nTo add a worker machine, run this command on it:")
+        for name, js in joins.items():
+            print(f"\n  kita join {js}\n    (worker name: {name})")
+    if cfg.host in ("127.0.0.1", "localhost"):
+        print("\nNOTE: listening on 127.0.0.1 only, so other machines cannot reach this coordinator. Start Tailscale, then delete\n"
+              "      ~/.kita/coordinator.toml and run `kita serve` again (or edit host/public_url in it).")
+
+
+def cmd_serve(a: argparse.Namespace) -> int:
+    import threading
+
+    import uvicorn
+
+    from . import easy
+    from .api import create_app
+    from .config import CoordinatorConfig, WorkerConfig
+    from .worker import WorkerAgent
+
+    path, created = easy.ensure_server_config(a.host, a.port, a.worker)
+    for n in a.worker or []:
+        if easy.add_remote_worker(n):
+            print(f"added worker '{n}' to {path}")
+    cfg = CoordinatorConfig.from_toml(path)
+    cfg.background = True
+    if not created and (a.host or a.port) and ((a.host and a.host != cfg.host) or (a.port and a.port != cfg.port)):
+        print(f"note: using the existing config {path} (host {cfg.host}, port {cfg.port}); edit it to change those.")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    print(f"{'Created' if created else 'Using'} {path}")
+    print(f"Kita coordinator: {cfg.public_url or f'http://{cfg.host}:{cfg.port}'}   data: {cfg.data_dir}")
+    _banner_joins(cfg, easy)
+    print()
+
+    server = uvicorn.Server(uvicorn.Config(create_app(cfg), host=cfg.host, port=cfg.port, log_level="warning"))
+    t = threading.Thread(target=server.run, name="kita-coordinator", daemon=True)
+    t.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.1)
+    if not server.started:
+        print("coordinator failed to start (is the port in use?)", file=sys.stderr)
+        return 1
+
+    agent = None
+    local = cfg.workers.get("local")
+    if not a.no_local_worker and local:
+        agent = WorkerAgent(WorkerConfig(coordinator_url=f"http://{cfg.host}:{cfg.port}", token=local.token,
+                                         work_dir=easy.kita_home() / "work-local"))
+    done = threading.Event()
+    presses = {"n": 0}
+
+    def on_signal(signum, _frame):
+        presses["n"] += 1
+        if agent:
+            agent.drain() if presses["n"] == 1 else agent._shutdown_runs()
+        if presses["n"] == 1 and not agent:
+            done.set()
+
+    signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGTERM, on_signal)
+    if agent:
+        print("local worker running here too (it only takes work after the wait budget, or when no remote worker is available).")
+        agent.run_forever()
+    else:
+        done.wait()
+    server.should_exit = True
+    t.join(timeout=10)
+    return 0
+
+
+def cmd_join(a: argparse.Namespace) -> int:
+    import httpx
+
+    from . import easy
+    try:
+        d = easy.decode_join(a.join_string)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    if a.name:
+        d["name"] = a.name
+    path = easy.write_worker_config(d, a.hours, a.tz)
+    print(f"Joining {d['url']} as worker '{d['name']}' (config: {path})")
+    try:
+        httpx.get(d["url"].rstrip("/") + "/v1/health", timeout=5).raise_for_status()
+        print("coordinator reachable.")
+    except (httpx.HTTPError, OSError) as e:
+        print(f"warning: cannot reach the coordinator yet ({type(e).__name__}). Is Tailscale up on both machines and `kita serve` running? "
+              "The worker will keep retrying.")
+    if a.install:
+        out, how = easy.install_service(path)
+        print(f"wrote {out}\nactivate it with:\n  {how}")
+        return 0
+    return cmd_worker(argparse.Namespace(config=str(path)))
+
+
+def cmd_invite(a: argparse.Namespace) -> int:
+    from . import easy
+    path = easy.kita_home() / "coordinator.toml"
+    if not path.exists():
+        print("run `kita serve` first on this machine", file=sys.stderr)
+        return 2
+    try:
+        added = easy.add_remote_worker(a.name) if a.name else False
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    from .config import CoordinatorConfig
+    cfg = CoordinatorConfig.from_toml(path)
+    joins = easy.join_strings(cfg)
+    if a.name and a.name not in joins:
+        print(f"no remote worker named '{a.name}'", file=sys.stderr)
+        return 2
+    for name, js in joins.items():
+        if not a.name or name == a.name:
+            print(f"{name}:\n  kita join {js}")
+    if added:
+        print("\nRestart `kita serve` so the coordinator accepts the new worker.")
+    return 0
+
+
 # ---------------------------------------------------------------- client commands
 
 def _client(a: argparse.Namespace, admin: bool = False) -> KitaClient:
-    url = a.url or os.environ.get("KITA_URL")
-    token = a.token or os.environ.get("KITA_ADMIN_TOKEN" if admin else "KITA_TOKEN")
+    from . import easy
+    d = easy.client_defaults()
+    url = a.url or os.environ.get("KITA_URL") or d.get("url")
+    token = a.token or os.environ.get("KITA_ADMIN_TOKEN" if admin else "KITA_TOKEN") or d.get("admin_token" if admin else "token")
     if not url or not token:
-        print("set KITA_URL and " + ("KITA_ADMIN_TOKEN" if admin else "KITA_TOKEN") + " (see client.env from `kita init`)", file=sys.stderr)
+        print("no coordinator known here. On the coordinator machine run `kita serve` first; elsewhere set KITA_URL and "
+              + ("KITA_ADMIN_TOKEN" if admin else "KITA_TOKEN") + ".", file=sys.stderr)
         raise SystemExit(2)
     return KitaClient(url, token)
 
@@ -228,9 +358,21 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--force", action="store_true")
     s.set_defaults(fn=cmd_init)
 
-    s = sub.add_parser("coordinator", help="run the coordinator"); s.add_argument("--config", required=True)
+    s = sub.add_parser("serve", help="EASY: first run creates ~/.kita, then runs the coordinator and a local worker")
+    s.add_argument("--host", help="first run only; default: this machine's Tailscale IP, else 127.0.0.1")
+    s.add_argument("--port", type=int); s.add_argument("--worker", action="append", help="name of a remote worker to create (default: mac)")
+    s.add_argument("--no-local-worker", action="store_true"); s.set_defaults(fn=cmd_serve)
+    s = sub.add_parser("join", help="EASY: join a coordinator with the string printed by `kita serve`")
+    s.add_argument("join_string"); s.add_argument("--name"); s.add_argument("--install", action="store_true",
+                   help="write a launchd/systemd service file instead of running in the foreground")
+    s.add_argument("--hours", metavar="HH:MM-HH:MM", help="only accept new work in this window, e.g. 22:00-07:00")
+    s.add_argument("--tz", help="timezone for --hours, e.g. Europe/London"); s.set_defaults(fn=cmd_join)
+    s = sub.add_parser("invite", help="print the join command for a worker (creates it if NAME is new)")
+    s.add_argument("name", nargs="?"); s.set_defaults(fn=cmd_invite)
+
+    s = sub.add_parser("coordinator", help="run the coordinator (advanced)"); s.add_argument("--config", required=True)
     s.add_argument("--host"); s.add_argument("--port", type=int); s.set_defaults(fn=cmd_coordinator)
-    s = sub.add_parser("worker", help="run a worker agent"); s.add_argument("--config", required=True); s.set_defaults(fn=cmd_worker)
+    s = sub.add_parser("worker", help="run a worker agent (advanced; use `join` normally)"); s.add_argument("--config", required=True); s.set_defaults(fn=cmd_worker)
 
     s = sub.add_parser("submit", help="submit one task")
     s.add_argument("task_type")

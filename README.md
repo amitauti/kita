@@ -8,22 +8,16 @@ Built first for: a Linux server whose CPU/RAM is exhausted by video rendering, o
 
 MVP (Stage 2/3 of the plan): coordinator, worker, artifacts, leases/retries/cancellation, placement policy, SDK, CLI, two task types. Tested in a cloud Linux container only. **Not yet verified:** the macOS worker, Tailscale, your real server, hardware encoders, overnight sleep behaviour, the real video-factory render. See [What is verified](#what-is-verified).
 
-## Try it locally in five minutes
+## Quick start (three commands)
 
 ```bash
-python3 -m venv .venv && . .venv/bin/activate && pip install -e '.[dev]'
-kita init --dir cfg --url http://127.0.0.1:8765 --remote-url http://127.0.0.1:8765   # fresh tokens, 0600 files
-(kita coordinator --config cfg/coordinator.toml &)
-(kita worker --config cfg/worker-linux-local.toml &)      # a "local" worker (shares the coordinator's box)
-(kita worker --config cfg/worker-mac.toml &)              # a "remote" worker (same box here, just to try it)
-. cfg/client.env
-kita workers
-echo "the quick brown fox the end" > a.txt
-kita submit text.wordcount --input text=a.txt --output result.json --wait --out out && cat out/result.json
-python examples/burn_bench.py --jobs 6 --seconds 5       # watch placement, queueing and overhead
+pip install -e .                 # once per machine (Python 3.11+)
+kita serve                       # on the Linux server: creates ~/.kita, runs coordinator + local worker, prints a join command
+kita join kita-join:...          # on the Mac: paste the line printed above
+kita submit text.wordcount --input text=notes.txt --output result.json --wait --out results   # on the server: no setup needed
 ```
 
-Real two-machine setup (Linux coordinator + Mac worker over Tailscale): [docs/setup.md](docs/setup.md). Operating it: [docs/runbook.md](docs/runbook.md).
+**New here? Read [docs/USER-GUIDE.md](docs/USER-GUIDE.md)** (plain language). Step-by-step setup including Tailscale and keeping the Mac awake: [docs/setup.md](docs/setup.md). Operating it: [docs/runbook.md](docs/runbook.md). The explicit commands (`init`, `coordinator`, `worker`) still exist for advanced setups.
 
 ## What it does
 
@@ -61,7 +55,7 @@ tools/             Linux pressure/OOM/render measurement scripts
 
 ## What is verified
 
-Run `pytest -q` (about 30 s). Executed in the cloud build container (Linux x86_64, Python 3.13): 71 tests passing (three consecutive full runs); see `docs/decisions.md` for exactly what was and was not verified. Critical guards were mutation-checked (stale-result rejection, lease token check, worker artifact ACL, placement constraints, checksum verification, output contract, wait budget, process-group kill, cancel signal, allowed hours): each mutation made a test fail.
+Run `pytest -q` (about 30 s). Executed in the cloud build container (Linux x86_64, Python 3.13): 78 tests passing; see `docs/decisions.md` for exactly what was and was not verified. Critical guards were mutation-checked (stale-result rejection, lease token check, worker artifact ACL, placement constraints, checksum verification, output contract, wait budget, process-group kill, cancel signal, allowed hours): each mutation made a test fail.
 
 ## Security model in one paragraph
 

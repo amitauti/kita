@@ -1,6 +1,8 @@
 # Runbook
 
 ## Everyday
+(On the machine running `kita serve` no environment variables are needed; elsewhere copy `~/.kita/client.json` there, or set `KITA_URL` and `KITA_TOKEN`.)
+
 | Want | Command |
 |---|---|
 | Who is online, busy, what they support | `kita workers` |

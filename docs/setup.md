@@ -2,6 +2,18 @@
 
 Status: written from the design and tested only in a Linux container. **Nothing below has been run on your server or MacBook yet**; the first run is the verification. Items marked (verify) rely on OS behaviour I could not test.
 
+## Easy setup (recommended)
+```bash
+# Linux server
+git clone https://github.com/amitauti/kita && cd kita && python3 -m venv .venv && . .venv/bin/activate && pip install -e .
+kita serve                      # prints: kita join kita-join:...
+# MacBook (same install steps, then paste the line above)
+kita join kita-join:...         # add --install to keep it running; --hours 22:00-07:00 --tz Europe/London to limit when it accepts work
+```
+Tailscale must be running on both machines first (`tailscale status`). Then read section 3 below for keeping the Mac awake overnight. Everything after this line is the **manual setup**, only needed if you want explicit control over config files or services.
+
+---
+
 ## 0. What you need
 Python 3.11+ on both machines (tested 3.13), git, Tailscale running on both (`tailscale status` shows both online). For the video handler: `ffmpeg` on the worker.
 
