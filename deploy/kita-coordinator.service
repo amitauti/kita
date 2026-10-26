@@ -1,0 +1,16 @@
+# UNTESTED template. Install to ~/.config/systemd/user/ and adjust paths.
+[Unit]
+Description=Kita coordinator
+After=network-online.target tailscaled.service
+
+[Service]
+WorkingDirectory=%h/kita
+ExecStart=%h/kita/.venv/bin/kita coordinator --config %h/kita-config/coordinator.toml
+Restart=on-failure
+RestartSec=5
+# Small and boring: the coordinator only moves metadata and artifact bytes.
+MemoryMax=1G
+CPUWeight=100
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,22 @@
+# UNTESTED template. The local worker runs work that falls back to this machine, so it is the one place to
+# enforce limits that protect other services. Children inherit the cgroup. Replace the numbers using
+# tools/measure-render.sh (peak RSS per task) and docs/contain-rendering.md.
+[Unit]
+Description=Kita local worker
+After=kita-coordinator.service
+
+[Service]
+WorkingDirectory=%h/kita
+ExecStart=%h/kita/.venv/bin/kita worker --config %h/kita-config/worker-linux-local.toml
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=700
+MemoryHigh=6G
+MemoryMax=7G
+CPUWeight=20
+IOWeight=20
+Nice=10
+
+[Install]
+WantedBy=default.target

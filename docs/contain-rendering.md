@@ -1,5 +1,8 @@
 # Step 1: Contain rendering on Linux
 
+> **Update:** the survey of `video-factory` shows it already plans workers x tabs from the cgroup memory limit and keeps Chrome shared memory in `/dev/shm` (see docs/integration-video-factory.md). This runbook now matters for the Kita *local worker* (it applies `MemoryHigh/MemoryMax/CPUWeight` to everything that falls back to Linux) and for any other CPU/RAM-heavy handler. Its measurement scripts remain useful for choosing the numbers.
+
+
 Goal: stop the renderer from exhausting CPU/RAM so other services stay up.
 Status: **recipe, not yet run on the target server.** Values below are placeholders; derive them from your measurements.
 
