@@ -8,7 +8,7 @@ Built first for: a Linux server whose CPU/RAM is exhausted by video rendering, o
 
 MVP (Stage 2/3 of the plan): coordinator, worker, artifacts, leases/retries/cancellation, placement policy, SDK, CLI, two task types. Tested in a cloud Linux container only. **Not yet verified:** the macOS worker, Tailscale, your real server, hardware encoders, overnight sleep behaviour, the real video-factory render. See [What is verified](#what-is-verified).
 
-## Quick start (three commands)
+## Quick start
 
 ```bash
 pip install -e .                 # once per machine (Python 3.11+)
@@ -62,3 +62,7 @@ Run `pytest -q` (about 30 s). Executed in the cloud build container (Linux x86_6
 ## Security model in one paragraph
 
 Trusted personal devices only. Tailscale is the connectivity layer, **not** the authorization model: separate client, worker and admin tokens; workers see only the task they hold; artifacts are readable only by their owner or by the worker holding the attempt that needs them. The worker device owner can read everything sent to it. A subprocess is not a sandbox; handlers are locally installed code with the worker's network access. No TLS (Tailscale's WireGuard encrypts the link); bind the coordinator to the Tailscale address, never a public interface.
+
+## License
+
+[MIT](LICENSE)
